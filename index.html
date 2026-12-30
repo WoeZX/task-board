@@ -286,6 +286,7 @@
         auth: { persistSession: true, autoRefreshToken: true }
     });
 
+    var adminEmail = String(cfg.adminEmail || '').toLowerCase();
     var currentUser = null;
     var tasks = [];
     var currentDate = new Date();
@@ -309,7 +310,7 @@
         else { el.innerHTML = '<i class="fas fa-bolt"></i> 实时同步'; el.className = 'save-indicator'; }
     }
     function mapRow(r) {
-        return { id: r.id, title: r.title, startDate: r.start_date, endDate: r.end_date, note: r.note, completed: r.completed, subtasks: r.subtasks || [], updatedBy: r.updated_by, updatedAt: r.updated_at };
+        return { id: r.id, title: r.title, startDate: r.start_date, endDate: r.end_date, note: r.note, completed: r.completed, subtasks: r.subtasks || [], updatedBy: r.updated_by, updatedAt: r.updated_at, ownerId: r.owner_id, ownerEmail: r.owner_email };
     }
     function toRow(t) {
         return { title: t.title, start_date: t.startDate, end_date: t.endDate, note: t.note, completed: t.completed, subtasks: t.subtasks || [], updated_by: t.updatedBy || '', updated_at: new Date().toISOString() };
@@ -357,7 +358,7 @@
     function removeLocalRow(id) { tasks = tasks.filter(function(x){ return x.id !== id; }); }
 
     async function insertTask(t) {
-        var res = await supabase.from('tasks').insert({ id: t.id, title: t.title, start_date: t.startDate, end_date: t.endDate, note: t.note, completed: t.completed, subtasks: t.subtasks || [], updated_by: t.updatedBy || '', updated_at: new Date().toISOString() });
+        var res = await supabase.from('tasks').insert({ id: t.id, title: t.title, start_date: t.startDate, end_date: t.endDate, note: t.note, completed: t.completed, subtasks: t.subtasks || [], updated_by: t.updatedBy || '', updated_at: new Date().toISOString(), owner_email: currentUser ? currentUser.email : '' });
         return res.error;
     }
     async function updateTask(t) {
@@ -459,6 +460,7 @@
             var endDisplay = longTerm ? '长期' : task.endDate;
             var isRollover = isTaskRollingOver(task);
             var originalEnd = task._originalEndDate || task.endDate;
+            var editable = canEdit(task);
             var titleHtml = highlightText(task.title, keyword);
             var noteHtml = task.note ? highlightText(task.note, keyword) : '';
             var subHtml = item.subtaskMatches.length > 0 ? '<div style="font-size:0.75rem; color:#6d28d9; margin-top:0.2rem; background:#ede9fe; padding:0.1rem 0.6rem; border-radius:12px; display:inline-block;"><i class="fas fa-check-circle"></i> 子任务匹配 (' + item.subtaskMatches.length + ')</div>' : '';
@@ -466,9 +468,9 @@
                 + '<div class="task-row"><span class="task-title">' + titleHtml + (longTerm ? ' <span class="long-term-tag">长期</span>' : '') + (isRollover ? ' <span class="rollover-badge">顺延中</span>' : '') + '</span>'
                 + '<span class="task-meta ' + (longTerm ? 'long-term' : '') + '">' + task.startDate + ' ~ ' + endDisplay + (isRollover ? '<span class="rollover-original">原始: ' + originalEnd + '</span>' : '') + '</span>'
                 + '<span class="task-actions">'
-                + '<button class="toggle-btn ' + (completed ? 'completed' : '') + '" data-action="toggle-task">' + (completed ? '完成' : '未完成') + '</button>'
-                + '<button class="btn-outline" data-action="edit-task"><i class="fas fa-edit"></i></button>'
-                + '<button class="btn-outline" style="color:#b13b3b;" data-action="delete-task"><i class="fas fa-trash-alt"></i></button>'
+                + (editable ? '<button class="toggle-btn ' + (completed ? 'completed' : '') + '" data-action="toggle-task">' + (completed ? '完成' : '未完成') + '</button>'
+                    + '<button class="btn-outline" data-action="edit-task"><i class="fas fa-edit"></i></button>'
+                    + '<button class="btn-outline" style="color:#b13b3b;" data-action="delete-task"><i class="fas fa-trash-alt"></i></button>' : '')
                 + '<button class="btn-outline" style="color:#2563eb;" data-action="jump-to-start" title="跳转到开始日期"><i class="fas fa-location-arrow"></i></button>'
                 + '</span></div>'
                 + (noteHtml ? '<div class="task-note"><i class="fas fa-comment"></i> ' + noteHtml + '</div>' : '')
@@ -605,10 +607,18 @@
             } else { selectedTaskId = null; renderDetail(null); }
         } else { goToToday(); }
     }
+    function canEdit(task) {
+        return !!currentUser && (task.ownerId === currentUser.id || (currentUser.email || '').toLowerCase() === adminEmail);
+    }
     function editorHtml(task) {
-        if (!task.updatedBy) return '';
-        var time = task.updatedAt ? new Date(task.updatedAt).toLocaleString('zh-CN') : '';
-        return '<div class="editor-chip"><i class="fas fa-user-edit"></i> ' + escapeHtml(task.updatedBy) + (time ? ' · ' + time : '') + '</div>';
+        var parts = [];
+        if (task.ownerEmail) parts.push('<i class="fas fa-user"></i> 创建 ' + escapeHtml(task.ownerEmail));
+        if (task.updatedBy && task.updatedBy !== task.ownerEmail) {
+            var time = task.updatedAt ? new Date(task.updatedAt).toLocaleString('zh-CN') : '';
+            parts.push('<i class="fas fa-user-edit"></i> ' + escapeHtml(task.updatedBy) + (time ? ' ' + time : ''));
+        }
+        if (!parts.length) return '';
+        return '<div class="editor-chip">' + parts.join(' · ') + '</div>';
     }
     function bindTaskCardEvents() {
         var container = $id('taskListContainer');
@@ -661,13 +671,14 @@
             var isRollover = isTaskRollingOver(task);
             var originalEnd = task._originalEndDate || task.endDate;
             var isSelected = selectedTaskId === task.id;
+            var editable = canEdit(task);
             html += '<div class="task-card' + (isSelected ? ' selected' : '') + '" style="' + (isSelected ? 'border-color:#2563eb; background:#f2f8ff;' : '') + '" data-task-id="' + task.id + '">'
                 + '<div class="task-row"><span class="task-title">' + escapeHtml(task.title) + (longTerm ? ' <span class="long-term-tag">长期</span>' : '') + (isRollover ? ' <span class="rollover-badge">顺延中</span>' : '') + '</span>'
                 + '<span class="task-meta ' + (longTerm ? 'long-term' : '') + '">' + task.startDate + ' ~ ' + endDisplay + (isRollover ? '<span class="rollover-original">原始: ' + originalEnd + '</span>' : '') + '</span>'
                 + '<span class="task-actions">'
-                + '<button class="toggle-btn ' + (completed ? 'completed' : '') + '" data-action="toggle-task">' + (completed ? '完成' : '未完成') + '</button>'
-                + '<button class="btn-outline" data-action="edit-task"><i class="fas fa-edit"></i></button>'
-                + '<button class="btn-outline" style="color:#b13b3b;" data-action="delete-task"><i class="fas fa-trash-alt"></i></button>'
+                + (editable ? '<button class="toggle-btn ' + (completed ? 'completed' : '') + '" data-action="toggle-task">' + (completed ? '完成' : '未完成') + '</button>'
+                    + '<button class="btn-outline" data-action="edit-task"><i class="fas fa-edit"></i></button>'
+                    + '<button class="btn-outline" style="color:#b13b3b;" data-action="delete-task"><i class="fas fa-trash-alt"></i></button>' : '')
                 + '<button class="btn-outline" style="color:#2563eb;" data-action="jump-to-start" title="跳转到开始日期"><i class="fas fa-location-arrow"></i></button>'
                 + '</span></div>'
                 + (task.note ? '<div class="task-note"><i class="fas fa-comment"></i> ' + escapeHtml(task.note) + '</div>' : '')
@@ -680,8 +691,14 @@
         var content = $id('detailContent');
         var editBtn = $id('detailEditBtn');
         if (!task) { content.innerHTML = '<div class="detail-placeholder">点击任务卡片查看详情</div>'; editBtn.style.display = 'none'; return; }
-        editBtn.style.display = 'inline-block';
-        editBtn.onclick = function(){ openTaskModal(task); };
+        var editable = canEdit(task);
+        if (editable) {
+            editBtn.style.display = 'inline-block';
+            editBtn.onclick = function(){ openTaskModal(task); };
+        } else {
+            editBtn.style.display = 'none';
+            editBtn.onclick = null;
+        }
         var endDisplay = isLongTerm(task) ? '长期' : task.endDate;
         var subtasksHtml = '';
         if (task.subtasks && task.subtasks.length > 0) {
@@ -690,11 +707,11 @@
                 return '<div class="subtask-item" data-subid="' + (sub.id || idx) + '">'
                     + '<div class="subtask-row"><span class="sub-label">• ' + escapeHtml(sub.label) + '</span>'
                     + '<div class="sub-status">' + (done ? '<span class="badge-done">完成</span>' : '<span class="badge-pending">未完成</span>') + (done && howText ? '<span class="how-text">' + escapeHtml(howText) + '</span>' : '')
-                    + '<div class="sub-actions">'
+                    + (editable ? '<div class="sub-actions">'
                     + '<button data-action="toggle-subtask" title="切换完成"><i class="fas fa-check-circle"></i></button>'
                     + '<button data-action="edit-subtask" title="修改"><i class="fas fa-pen"></i></button>'
                     + '<button data-action="delete-subtask" title="删除" style="color:#b13b3b;"><i class="fas fa-trash-alt"></i></button>'
-                    + '</div></div></div>'
+                    + '</div>' : '') + '</div></div>'
                     + (sub.note ? '<div class="subtask-note"><i class="fas fa-comment"></i> ' + escapeHtml(sub.note) + '</div>' : '')
                     + '</div>';
             }).join('');
@@ -706,7 +723,7 @@
             + (task.note ? '<div class="detail-note"><i class="fas fa-comment"></i> ' + escapeHtml(task.note) + '</div>' : '')
             + '<div style="margin-top:0.8rem; font-weight:500; color:#0b2b4a; font-size:0.9rem;">子任务</div>'
             + '<div class="subtask-list">' + subtasksHtml + '</div>'
-            + '<button class="btn-outline" style="margin-top:0.6rem;" id="addSubtaskBtn"><i class="fas fa-plus"></i> 添加子任务</button>';
+            + (editable ? '<button class="btn-outline" style="margin-top:0.6rem;" id="addSubtaskBtn"><i class="fas fa-plus"></i> 添加子任务</button>' : '');
         $id('jumpToStartBtn').addEventListener('click', function(){ jumpToTaskDate(task); });
         content.querySelectorAll('[data-action="toggle-subtask"]').forEach(function(btn){
             btn.addEventListener('click', function(){
@@ -726,7 +743,7 @@
                 touch(task); renderDetail(task); if (searchResults === null) renderTaskList(selectedDateStr);
             });
         });
-        $id('addSubtaskBtn').addEventListener('click', function(){
+        var addBtn = $id('addSubtaskBtn'); if (addBtn) addBtn.addEventListener('click', function(){
             var label = prompt('子任务名称:');
             if (label && label.trim()) { if (!task.subtasks) task.subtasks = []; task.subtasks.push({ id: crypto.randomUUID(), label: label.trim(), done: false, how: '', note: '' }); touch(task); renderDetail(task); if (searchResults === null) renderTaskList(selectedDateStr); }
         });
